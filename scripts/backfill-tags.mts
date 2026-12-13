@@ -14,20 +14,54 @@ const client = createClient(url, secretKey, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 
-const { data, error } = await client.from("posts").select("id, title, tags");
+const PAGE_SIZE = 1000;
+const rows: { id: string; title: string; tags: string[] }[] = [];
+let from = 0;
 
-if (error) throw new Error(`태그 조회 실패: ${error.message}`);
+while (true) {
+  const { data: page, error } = await client
+    .from("posts")
+    .select("id, title, tags")
+    .order("id")
+    .range(from, from + PAGE_SIZE - 1);
 
-const changes = data
+  if (error) throw new Error(`태그 조회 실패: ${error.message}`);
+
+  rows.push(...page);
+  from += PAGE_SIZE;
+
+  if (page.length < PAGE_SIZE) break;
+}
+
+const changes = rows
   .map(({ id, title, tags }) => {
-    return { id, title, tags, next: getTags(title) };
+    const next: string[] = getTags(title);
+    return { id, title, tags, next };
   })
   .filter(({ tags, next }) => tags.join(",") !== next.join(","));
 
 const apply = process.argv.includes("--apply");
 
-console.log("changes", changes.slice(0, 5));
-console.log("changes.length", changes.length);
+const mode = apply ? "적용" : "미리 보기";
+console.log(`[${mode}] 전체 ${rows.length}개 중 ${changes.length}개 변경`);
+changes.forEach((change) => {
+  console.log(
+    `[${change.tags.join(", ")}] → [${change.next.join(", ")}] | ${change.title}`,
+  );
+});
+
+const diff: Record<string, number> = {};
+
+for (const { tags, next } of changes) {
+  for (const tag of next) {
+    if (!tags.includes(tag)) diff[tag] = (diff[tag] ?? 0) + 1;
+  }
+  for (const tag of tags) {
+    if (!next.includes(tag)) diff[tag] = (diff[tag] ?? 0) - 1;
+  }
+}
+
+console.log("태그별 증감:", diff);
 
 if (apply) {
   let errorCnt = 0;
@@ -42,7 +76,10 @@ if (apply) {
     result.forEach((r, index) => {
       if (r.error) {
         errorCnt += 1;
-        console.log(`${chunk[index].title}: ${r.error.message}`);
+        console.error(
+          `${chunk[index].id} ${chunk[index].title}: ${r.error.message}`,
+        );
+        process.exitCode = 1;
       } else {
         successCnt += 1;
       }
